@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recado do dia</title>
+<link href="https://fonts.googleapis.com/css2?family=Patrick+Hand&display=swap" rel="stylesheet">
+<style>
+:root{
+  --fundo:#bfdcef;        /* azul pastel reserva */
+  --papel:#fefade;        /* amarelo do post-it */
+  --pauta:#a9aee0;        /* linhas: azul lavanda, diferente do fundo */
+  --margem:#ee9c9c;       /* linha vermelha */
+  --tinta:#43465c;
+  --linha:34px;           /* distância entre as linhas */
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  min-height:100vh;min-height:100dvh;
+  display:flex;padding:32px 16px;
+  background:var(--fundo);
+  font-family:'Patrick Hand','Comic Sans MS',cursive;
+  color:var(--tinta);
+}
+#imagem{position:fixed;inset:0;z-index:-1;background:center/cover no-repeat}
+.postit{
+  position:relative;
+  filter:drop-shadow(0 2px 3px rgba(50,50,70,.18)) drop-shadow(0 14px 18px rgba(50,50,70,.22));
+  transform:rotate(-.6deg);
+  transform-origin:50% 32px;  /* gira no ponto onde a fita prende */
+  will-change:transform;
+  --dobra:14px;
+}
+.papel{
+  /* linhas azuis de borda a borda */
+  background:
+    linear-gradient(var(--papel),var(--papel)) top / 100% var(--linha) no-repeat,
+    linear-gradient(transparent calc(100% - 1px), var(--pauta) 0)
+    0 calc(var(--linha) * .5) / 100% var(--linha),
+    var(--papel);
+  padding:calc(var(--linha) * 1.5) 24px var(--linha) 68px;
+  border-radius:2px;
+  clip-path:polygon(0 0,100% 0,100% calc(100% - var(--dobra)),calc(100% - var(--dobra)) 100%,0 100%);
+  position:relative;
+}
+.papel::before{            /* margem vermelha */
+  content:"";position:absolute;top:0;bottom:0;left:52px;
+  width:1px;background:var(--margem);
+}
+.pautado{
+  font-size:22px;line-height:var(--linha);
+  min-height:calc(var(--linha) * 6);
+}
+#data{text-align:right;font-size:18px}
+#texto{white-space:pre-wrap;overflow-wrap:break-word}
+@media (max-width:420px){
+  .papel{padding-left:46px;padding-right:14px}
+  .papel::before{left:32px}
+  .pautado{font-size:20px}
+}
+.canto{
+  position:absolute;right:0;bottom:0;width:var(--dobra);height:var(--dobra);
+  background:linear-gradient(135deg,#f3ecbc,#fffdec 40%,#e6dea8 50%,transparent 50.5%);
+  filter:drop-shadow(-2px -2px 3px rgba(80,70,30,.14));
+}
+#imagem{inset:-12px;filter:blur(3px)}   /* vidro levemente embaçado */
+canvas{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
+.vela,.brilho{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:5}
+.vela{mix-blend-mode:multiply}
+.brilho{mix-blend-mode:soft-light}
+.preso{position:relative;margin:auto;width:100%;max-width:460px}
+.fita{
+  position:absolute;top:-28px;left:50%;width:38px;height:76px;margin-left:-19px;z-index:2;
+  transform:rotate(-2.5deg);pointer-events:none;
+  background:
+    repeating-linear-gradient(3deg,rgba(255,255,255,.07) 0 2px,transparent 2px 9px),
+    rgba(235,232,214,.38);
+  filter:drop-shadow(0 1px 1px rgba(60,45,20,.28));
+  clip-path:polygon(4% 3%,16% 7%,30% 1%,43% 5%,58% 0,72% 6%,86% 2%,97% 5%,99% 30%,96% 68%,98% 96%,84% 93%,70% 100%,55% 95%,41% 99%,27% 94%,13% 98%,2% 95%,4% 64%,1% 32%);
+}
+.desgaste{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+/* gotas do lado de fora: mais suaves, atrás dos reflexos do vidro */
+canvas#vidro,canvas#escorrendo{filter:blur(.7px) saturate(.85);opacity:.78}
+.reflexo{
+  position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    linear-gradient(115deg,transparent 12%,rgba(255,245,225,.11) 20%,transparent 29%,transparent 55%,rgba(255,245,225,.07) 68%,transparent 74%),
+    radial-gradient(ellipse 34% 26% at 16% 82%,rgba(255,180,90,.22),transparent 70%);
+}
+html,body{overflow-x:hidden}
+canvas.folha{position:absolute;inset:auto;left:-60px;top:-60px;z-index:1;pointer-events:none;
+  filter:drop-shadow(0 2px 3px rgba(50,40,20,.2)) drop-shadow(0 12px 16px rgba(40,30,20,.25))}
+.com3d .postit{opacity:0;filter:none;transform:none;will-change:auto}
+</style>
+</head>
+<body>
+<div id="imagem"></div>
+<canvas id="vidro"></canvas>
+<canvas id="escorrendo"></canvas>
+<div class="reflexo"></div>
+
+<div class="preso">
+<main class="postit">
+  <div class="papel">
+    <div class="pautado">
+      <p id="data"></p>
+      <p id="texto">Carregando…</p>
+    </div>
+    <div class="canto"></div>
+  </div>
+</main>
+<div class="fita"></div>
+</div>
+
+<script>
+/* ==================================================
+   COLOQUE SUA IMAGEM DE FUNDO AQUI
+   Ex.: "fundo.jpg" (arquivo na mesma pasta) ou um link https.
+   Deixe "" para usar só o azul.
+   ================================================== */
+const IMAGEM_DE_FUNDO = "";
+
+if (IMAGEM_DE_FUNDO) {
+  document.getElementById("imagem").style.backgroundImage =
+    "url(" + JSON.stringify(IMAGEM_DE_FUNDO) + ")";
+}
+
+function hoje() {
+  const d = new Date();
+  const dois = n => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + dois(d.getMonth() + 1) + "-" + dois(d.getDate());
+}
+
+function mostrar() {
+  const data = document.getElementById("data");
+  const texto = document.getElementById("texto");
+  const msgs = window.MENSAGENS;
+
+  if (!msgs) {
+    data.textContent = "";
+    texto.textContent = "Não consegui ler o mensagens.js. Confira vírgulas e crases no arquivo.";
+    return;
+  }
+
+  // Usa a mensagem de hoje; se não houver, a mais recente já passada
+  const chave = Object.keys(msgs).filter(k => k <= hoje()).sort().pop();
+
+  if (!chave) {
+    data.textContent = "";
+    texto.textContent = "Ainda não há recado para hoje.";
+    return;
+  }
+
+  const [a, m, d] = chave.split("-");
+  data.textContent = d + "/" + m + "/" + a;
+  texto.textContent = String(msgs[chave]).trim().replace(/^[ \t]+/gm, "");
+}
+
+// Recarrega o mensagens.js sem usar a cópia antiga guardada pelo navegador
+function carregar() {
+  const s = document.createElement("script");
+  s.src = "mensagens.js?v=" + Date.now();
+  s.onload = () => { mostrar(); s.remove(); };
+  s.onerror = () => { mostrar(); s.remove(); };
+  document.body.appendChild(s);
+}
+
+carregar();
+setInterval(mostrar, 60 * 1000);          // vira o dia à meia-noite
+setInterval(carregar, 15 * 60 * 1000);    // busca textos novos
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) carregar();
+});
+</script>
+<script>
+const calmo = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const sorte = (a, b) => a + Math.random() * (b - a);
+
+/* ---------- Chuva no vidro ---------- */
+(() => {
+  const telas = [vidro, escorrendo], [fixo, movel] = telas.map(c => c.getContext("2d"));
+  const nitida = document.createElement("canvas"), n = nitida.getContext("2d");
+  let L, A, E, correndo = [], foto = null;
+
+  const MAIS_GOTAS = 1.2;          // quantidade de gotinhas paradas (1 = como era antes)
+  // raio médio das gotinhas paradas: .7 + 6 * média de (sorte^5) = 1.7
+  const RAIO_MEDIO = .7 + 6 / 6;
+  // nenhuma gota escorre abaixo deste raio (sem peso, ela não desce)
+  const RAIO_MIN = Math.max(RAIO_MEDIO, 5);
+  let recentes = [];               // onde nasceram as últimas gotas que escorreram
+
+  const distancia = () => Math.min(90, L / 5);   // espaço mínimo ao nascer
+  const folga = (a, b) => (a + b) * 1.6;         // espaço mínimo enquanto descem
+
+  function nascer() {
+    for (let tentativa = 0; tentativa < 8; tentativa++) {
+      const x = sorte(0, L);
+      if (correndo.some(d => Math.abs(d.x - x) < distancia())) continue;
+      if (recentes.some(rx => Math.abs(rx - x) < distancia())) continue;
+      recentes = [x, ...recentes].slice(0, 2);
+      correndo.push({x, y: sorte(-20, A * .7), r: sorte(RAIO_MIN + 1, 10), v: 0, dir: 0, alvo: 0, curva: 0, treme: 0, f: forma(), rastro: 0});
+      return;
+    }
+  }
+
+  function montar() {
+    L = innerWidth; A = innerHeight; E = Math.min(devicePixelRatio || 1, 1.5);
+    for (const c of [...telas, nitida]) { c.width = L * E; c.height = A * E; }
+    for (const g of [fixo, movel, n]) g.setTransform(E, 0, 0, E, 0, 0);
+    const grad = n.createLinearGradient(0, 0, 0, A);
+    grad.addColorStop(0, "#8fb4d0"); grad.addColorStop(1, "#e4f1f9");
+    n.fillStyle = grad; n.fillRect(0, 0, L, A);
+    if (foto) {
+      const k = Math.max(L / foto.width, A / foto.height);
+      n.drawImage(foto, (L - foto.width * k) / 2, (A - foto.height * k) / 2, foto.width * k, foto.height * k);
+    }
+    correndo = [];
+    for (let i = L * A / 2200 * MAIS_GOTAS; i > 0; i--) respingo();
+  }
+
+  const forma = () => Array.from({length: 9}, () => sorte(.86, 1.14));
+
+  function gota(g, x, y, r, f, alonga) {
+    const pts = f.map((k, i) => {
+      const a = i / f.length * Math.PI * 2;
+      const h = Math.sin(a) > 0 ? 1 : alonga;    // cauda fina em cima
+      return [x + Math.cos(a) * r * k, y + Math.sin(a) * r * k * h];
+    });
+    g.save();
+    g.beginPath();
+    pts.forEach((q, i) => {
+      const s = pts[(i + 1) % pts.length], mx = (q[0] + s[0]) / 2, my = (q[1] + s[1]) / 2;
+      i ? g.quadraticCurveTo(q[0], q[1], mx, my) : g.moveTo(mx, my);
+    });
+    const q = pts[0], s = pts[1];
+    g.quadraticCurveTo(q[0], q[1], (q[0] + s[0]) / 2, (q[1] + s[1]) / 2);
+    g.clip();
+    // a gota funciona como lente: mostra a paisagem invertida
+    g.translate(x, y); g.rotate(Math.PI);
+    const z = r * 5;
+    g.drawImage(nitida, (x - z) * E, (y - z) * E, z * 2 * E, z * 2 * E, -r * 1.3, -r * 1.6, r * 2.6, r * 3.2);
+    g.rotate(Math.PI); g.translate(-x, -y);
+    const sombra = g.createRadialGradient(x, y + r * .35, r * .2, x, y, r * 1.25);
+    sombra.addColorStop(0, "rgba(255,255,255,.14)");
+    sombra.addColorStop(.6, "rgba(20,35,55,.08)");
+    sombra.addColorStop(1, "rgba(10,20,35,.55)");
+    g.fillStyle = sombra; g.fillRect(x - r * 2, y - r * 3, r * 4, r * 5);
+    g.fillStyle = "rgba(255,255,255,.8)";
+    g.beginPath(); g.ellipse(x - r * .3, y - r * .4, r * .2, r * .13, -.6, 0, 7); g.fill();
+    g.restore();
+  }
+
+  // gotículas paradas: muitas minúsculas, poucas maiores
+  function respingo() {
+    const r = .7 + Math.pow(Math.random(), 5) * 6;
+    gota(fixo, sorte(0, L), sorte(0, A), r, forma(), sorte(1, 1.25));
+  }
+
+  function limpar(x, y, r) {      // a água que desce limpa o vidro
+    fixo.save();
+    fixo.beginPath(); fixo.ellipse(x, y, r * .8, r, 0, 0, 7); fixo.clip();
+    fixo.clearRect(x - r, y - r, r * 2, r * 2);
+    fixo.globalAlpha = .22;
+    fixo.drawImage(nitida, 0, 0, L, A);
+    fixo.restore();
+  }
+
+  let ultimo = performance.now(), seca = 0;
+  function quadro(agora) {
+    const t = Math.min(3, (agora - ultimo) / 16.7); ultimo = agora;
+    movel.clearRect(0, 0, L, A);
+    if (correndo.length < Math.max(3, L / 300) && Math.random() < .006 * t)
+      nascer();
+    if (Math.random() < .04 * MAIS_GOTAS * t) respingo();
+    for (const d of correndo) {
+      // desce aos trancos: acelera, prende e solta
+      if (Math.random() < .025 * t) d.v = Math.random() < .4 ? 0 : sorte(.35, d.r * .4);
+      d.v *= .995;
+      const passo = d.v * t;
+      d.curva -= passo;
+      if (d.curva <= 0) {                        // muda de rumo de tempos em tempos
+        d.curva = sorte(12, 55);
+        d.alvo = Math.random() < .25 ? sorte(-.12, .12) : (Math.random() < .5 ? -1 : 1) * sorte(.25, .85);
+      }
+      d.dir += (d.alvo - d.dir) * Math.min(1, .1 * t);
+      if (passo > .1 && Math.random() < .035 * t) d.treme = 16;
+      let lado = passo * d.dir;
+      if (d.treme > 0) { d.treme -= t; lado += Math.sin(d.treme * 1.9) * .9; }
+      // se o desvio a levaria para cima de outra gota, ela vira para o outro lado
+      const encosta = correndo.some(o => o !== d &&
+        Math.abs(d.x + lado - o.x) < folga(d.r, o.r) &&
+        Math.abs(d.x + lado - o.x) < Math.abs(d.x - o.x));
+      if (encosta) { lado = 0; d.dir = 0; d.alvo = -d.alvo; }
+      for (let k = 0; k < passo; k += 2) limpar(d.x + lado * k / passo, d.y + k, d.r * .75);
+      d.y += passo;
+      d.x += lado;
+      d.rastro += passo;
+      if (d.rastro > sorte(14, 60)) {            // deixa gotinhas para trás
+        d.rastro = 0;
+        gota(fixo, d.x + sorte(-2, 2), d.y - d.r * 1.8, sorte(1, d.r * .32), forma(), 1.2);
+        d.r = Math.max(RAIO_MIN, d.r * .985);
+      }
+      gota(movel, d.x, d.y, d.r, d.f, 1.3 + Math.min(.8, d.v * .2));
+    }
+    correndo = correndo.filter(d => d.y < A + 30);
+    seca += t;
+    if (seca > 240) {                            // evaporação lenta
+      seca = 0;
+      fixo.save(); fixo.globalCompositeOperation = "destination-out";
+      fixo.fillStyle = "rgba(0,0,0,.08)"; fixo.fillRect(0, 0, L, A); fixo.restore();
+    }
+    if (!calmo) requestAnimationFrame(quadro);
+  }
+
+  let espera;
+  addEventListener("resize", () => {
+    clearTimeout(espera);
+    espera = setTimeout(() => { if (innerWidth !== L || Math.abs(innerHeight - A) > 120) montar(); }, 250);
+  });
+  if (IMAGEM_DE_FUNDO) {
+    const img = new Image();
+    img.onload = () => { foto = img; montar(); };
+    img.src = IMAGEM_DE_FUNDO;
+  }
+  montar();
+  requestAnimationFrame(quadro);
+})();
+</script>
+<canvas class="vela"></canvas>
+<canvas class="brilho"></canvas>
+<script>
+/* ---------- Luz de vela: irregular, trepidando e seguindo o mouse ---------- */
+(() => {
+  const SEGUE = .9;                  // 0 = luz parada, 1 = luz em cima do mouse
+  const ALCANCE = .38;               // tamanho da luz (fração da diagonal da tela)
+  const CLARO = [236, 202, 146];     // cor no centro da luz (amarelo de chama)
+  const MEIO = [182, 124, 72];       // cor na transição
+  const ESCURO = [58, 36, 22];       // cor onde a luz não chega
+  const BLOCO = 8;                   // a luz é calculada em baixa resolução (é suave)
+
+  const parado = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const vela = document.querySelector(".vela"), brilho = document.querySelector(".brilho");
+  const gv = vela.getContext("2d"), gb = brilho.getContext("2d");
+  const repouso = {x: .5, y: .54};
+  const luz = {...repouso}, destino = {...repouso};
+  let L, A, W, H, iv, ib;
+
+  function medir() {
+    L = innerWidth; A = innerHeight;
+    W = Math.ceil(L / BLOCO); H = Math.ceil(A / BLOCO);
+    for (const c of [vela, brilho]) { c.width = W; c.height = H; }
+    iv = gv.createImageData(W, H); ib = gb.createImageData(W, H);
+  }
+
+  // ruído suave entre -1 e 1: a chama oscila sem repetir um padrão
+  const acaso = n => { const s = Math.sin(n * 127.1) * 43758.5453; return (s - Math.floor(s)) * 2 - 1; };
+  const ruido = t => {
+    const i = Math.floor(t), u = t - i, k = u * u * (3 - 2 * u);
+    return acaso(i) * (1 - k) + acaso(i + 1) * k;
+  };
+
+  function desenhar(s, rajada) {
+    // tremor: balanço lento + trepidação rápida, que cresce durante uma rajada
+    const f = ruido(s * 1.6) * .5 + ruido(s * 5.5 + 40) * .3 + ruido(s * 12 + 90) * .2 * (1 + rajada * 2);
+    const queda = rajada * Math.abs(ruido(s * 9 + 7));         // a chama quase abaixa
+    const forca = 1 + f * .07 - queda * .16;
+    const R = Math.hypot(L, A) * ALCANCE * (1 + f * .05 - queda * .1);
+    const cx = luz.x * L + ruido(s * 2.3 + 11) * (7 + rajada * 22);
+    const cy = luz.y * A + ruido(s * 3.1 + 23) * (6 + rajada * 12);
+    const tomba = ruido(s * 1.9 + 55) * .14 + rajada * ruido(s * 6) * .3;
+    const f1 = 1.1 + ruido(s * .7 + 3) * 1.3, f2 = 4 + ruido(s * 1.1 + 17) * 1.7, f3 = 2 + ruido(s * 2.4 + 31) * 2;
+
+    for (let j = 0, n = 0; j < H; j++) {
+      const dy0 = (j + .5) * BLOCO - cy;
+      const dy = dy0 * (dy0 < 0 ? .8 : 1.18);                  // alcança mais para cima
+      for (let i = 0; i < W; i++, n += 4) {
+        const dx = (i + .5) * BLOCO - cx + Math.min(0, dy0) * tomba;
+        const ang = Math.atan2(dy, dx);
+        // contorno irregular, que muda devagar
+        const borda = 1 + .12 * Math.sin(2 * ang + f1) + .08 * Math.sin(3 * ang + f2) + .045 * Math.sin(5 * ang + f3);
+        const d = Math.sqrt(dx * dx + dy * dy) * borda / R;
+        const q = Math.min(1, forca / (1 + d * d * d));        // 1 no centro, cai até 0
+        const de = q < .5 ? ESCURO : MEIO, para = q < .5 ? MEIO : CLARO;
+        const u = q < .5 ? q * 2 : q * 2 - 1;
+        const grao = Math.random() - .5;                       // evita faixas no degradê
+        for (let c = 0; c < 3; c++) iv.data[n + c] = de[c] + (para[c] - de[c]) * u + grao;
+        iv.data[n + 3] = 255;
+        ib.data[n] = 255; ib.data[n + 1] = 160; ib.data[n + 2] = 70;
+        ib.data[n + 3] = 160 * q * q + grao;                   // calor amarelado perto da chama
+      }
+    }
+    gv.putImageData(iv, 0, 0); gb.putImageData(ib, 0, 0);
+  }
+
+  medir();
+  if (parado) {
+    desenhar(0, 0);
+    addEventListener("resize", () => { medir(); desenhar(0, 0); });
+    return;
+  }
+  addEventListener("resize", medir);
+
+  const seguir = e => {
+    destino.x = repouso.x + (e.clientX / innerWidth - repouso.x) * SEGUE;
+    destino.y = repouso.y + (e.clientY / innerHeight - repouso.y) * SEGUE;
+  };
+  const voltar = () => Object.assign(destino, repouso);
+  addEventListener("pointermove", seguir);
+  addEventListener("pointerdown", seguir);
+  addEventListener("pointerup", e => { if (e.pointerType === "touch") voltar(); });
+  addEventListener("pointercancel", voltar);
+  document.documentElement.addEventListener("pointerleave", voltar);
+
+  let antes = 0, rajada = 0, sopro = 0;
+  requestAnimationFrame(function chama(ms) {
+    const dt = Math.min(.05, (ms - antes) / 1000); antes = ms;
+    if (Math.random() < dt * .3) sopro = .5 + Math.random() * .5;   // um ventinho de vez em quando
+    sopro *= Math.exp(-dt * 2.2);
+    rajada += (sopro - rajada) * Math.min(1, dt * 9);
+    const passo = 1 - Math.exp(-dt * 3.5);
+    luz.x += (destino.x - luz.x) * passo;
+    luz.y += (destino.y - luz.y) * passo;
+    desenhar(ms / 1000, rajada);
+    requestAnimationFrame(chama);
+  });
+})();
+</script>
+<script>
+/* ---------- Desgaste do papel ---------- */
+(() => {
+  const papel = document.querySelector(".papel"), c = document.createElement("canvas");
+  c.className = "desgaste"; papel.appendChild(c);
+  new ResizeObserver(() => {
+    const L = papel.clientWidth, A = papel.clientHeight, g = c.getContext("2d");
+    c.width = L * 2; c.height = A * 2; g.scale(2, 2);
+    let semente = 7;                       // manchas sempre nos mesmos lugares
+    const r = (a = 0, b = 1) => a + (semente = semente * 16807 % 2147483647) / 2147483647 * (b - a);
+    const nuvem = (x, y, raio, cor) => {
+      const grad = g.createRadialGradient(x, y, 0, x, y, raio);
+      grad.addColorStop(0, `rgba(${cor})`); grad.addColorStop(1, "rgba(160,120,40,0)");
+      g.fillStyle = grad; g.fillRect(x - raio, y - raio, raio * 2, raio * 2);
+    };
+    for (let i = 0; i < 16; i++) nuvem(r(0, L), r(0, A), r(25, 80), "170,130,50,.09");
+    for (let i = 0; i < 4; i++) { nuvem(i % 2 * L, r(0, A), r(50, 90), "150,105,35,.17"); }
+    for (let i = 0; i < 90; i++) {         // pontinhos
+      g.fillStyle = "rgba(120,85,35,.22)";
+      g.beginPath(); g.arc(r(0, L), r(0, A), r(.2, 1), 0, 7); g.fill();
+    }
+    // vincos: atravessam a folha toda, quebrados como um raio
+    const quebra = (a, b, desvio) => {
+      if (desvio < 2) return [a, b];
+      const m = [(a[0]+b[0])/2 + r(-desvio, desvio) * .5, (a[1]+b[1])/2 + r(-desvio, desvio)];
+      return quebra(a, m, desvio / 2).concat(quebra(m, b, desvio / 2).slice(1));
+    };
+    const vinco = (pts, forca) => {
+      for (const [cor, o, larg] of [[`rgba(105,85,40,${.1*forca})`, 0, .9]]) {
+        g.strokeStyle = cor; g.lineWidth = larg;
+        g.beginPath(); pts.forEach(q => g.lineTo(q[0], q[1] + o)); g.stroke();
+      }
+    };
+    for (const [y1, y2] of [[.22, .41], [.83, .64]]) {
+      const pts = quebra([0, A * y1], [L, A * y2], 26);
+      vinco(pts, 1);
+    }
+  }).observe(papel);
+})();
+</script>
+<script>
+/* ---------- Folha fina que se curva (WebGL) ---------- */
+(() => {
+  const preso = document.querySelector(".preso"), papel = document.querySelector(".papel");
+  const tela = document.createElement("canvas"), tex = document.createElement("canvas"), t = tex.getContext("2d");
+  const gl = tela.getContext("webgl");
+  if (!gl) return;                          // sem WebGL fica o post-it parado
+  tela.className = "folha"; preso.appendChild(tela); preso.classList.add("com3d");
+
+  const prog = gl.createProgram();
+  for (const [tipo, fonte] of [
+    [gl.VERTEX_SHADER, "attribute vec2 pos,uv;attribute float luz;varying vec2 v;varying float l;void main(){v=uv;l=luz;gl_Position=vec4(pos,0.,1.);}"],
+    [gl.FRAGMENT_SHADER, "precision mediump float;uniform sampler2D s;varying vec2 v;varying float l;void main(){vec4 c=texture2D(s,v);gl_FragColor=vec4(c.rgb*l,c.a);}"]
+  ]) { const sh = gl.createShader(tipo); gl.shaderSource(sh, fonte); gl.compileShader(sh); gl.attachShader(prog, sh); }
+  gl.linkProgram(prog); gl.useProgram(prog);
+
+  const CX = 28, CY = 48, idx = [];
+  for (let j = 0; j < CY; j++) for (let i = 0; i < CX; i++) {
+    const a = j * (CX + 1) + i, b = a + CX + 1;
+    idx.push(a, a + 1, b, a + 1, b + 1, b);
+  }
+  const dados = new Float32Array((CX + 1) * (CY + 1) * 5);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+  [["pos", 2, 0], ["uv", 2, 8], ["luz", 1, 16]].forEach(([nome, n, off]) => {
+    const l = gl.getAttribLocation(prog, nome);
+    gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 20, off);
+  });
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  for (const [k, v] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR]])
+    gl.texParameteri(gl.TEXTURE_2D, k, v);
+
+  let W = 0, H = 0, E = 1;
+  function pintar() {                       // copia o post-it para uma textura
+    W = papel.clientWidth; H = papel.clientHeight; E = Math.min(2, 4000 / Math.max(W + 120, H + 120));
+    tex.width = W * E; tex.height = H * E; t.setTransform(E, 0, 0, E, 0, 0);
+    const css = getComputedStyle(papel), L = parseFloat(css.getPropertyValue("--linha"));
+    t.fillStyle = css.getPropertyValue("--papel"); t.fillRect(0, 0, W, H);
+    const gasto = papel.querySelector(".desgaste");
+    if (gasto && gasto.width) t.drawImage(gasto, 0, 0, W, H);
+    t.fillStyle = css.getPropertyValue("--pauta");
+    for (let y = L * 1.5; y < H; y += L) t.fillRect(0, y - 1, W, 1);
+    t.fillStyle = css.getPropertyValue("--margem");
+    t.fillRect(parseFloat(getComputedStyle(papel, "::before").left), 0, 1, H);
+
+    const base = papel.getBoundingClientRect(), r = document.createRange();
+    for (const el of [document.getElementById("data"), document.getElementById("texto")]) {
+      const no = el.firstChild; if (!no) continue;
+      const e = getComputedStyle(el);
+      t.font = e.fontSize + " " + e.fontFamily; t.fillStyle = e.color; t.textBaseline = "middle";
+      const escreve = (a, b) => {
+        r.setStart(no, a); r.setEnd(no, b);
+        const q = r.getClientRects();
+        if (q.length > 1 && b - a > 1) { for (let k = a; k < b; k++) escreve(k, k + 1); return; }
+        if (q.length) t.fillText(no.data.slice(a, b), q[0].left - base.left, q[0].top + q[0].height / 2 - base.top);
+      };
+      for (const m of no.data.matchAll(/\S+/g)) escreve(m.index, m.index + m[0].length);
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tex);
+    tela.style.width = W + 120 + "px"; tela.style.height = H + 120 + "px";
+    tela.width = (W + 120) * E; tela.height = (H + 120) * E;
+    gl.viewport(0, 0, tela.width, tela.height);
+  }
+  const olho = new ResizeObserver(pintar); olho.observe(papel);
+  new MutationObserver(pintar).observe(papel.querySelector(".pautado"), {childList: true, subtree: true, characterData: true});
+  document.fonts.ready.then(pintar);
+
+  // o "dedo": segue o mouse com atraso, como mola macia
+  const zero = () => ({x: 0, y: 0, f: 0, b: 0, r: 0, i: 0, g: 0, e: 0, d: 0});
+  const m = zero(), alvo = zero(), v = zero();
+  let antes = null;
+  const FORCA = .64;                        // quanto o papel deforma (1 = como era no começo)
+  function toque(e) {
+    if (calmo) return;
+    const r = papel.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (x < 0 || x > r.width || y < 0 || y > r.height) return solta();
+    if (alvo.f === 0 && Math.abs(m.f) < .05) { m.x = x; m.y = y; }
+    alvo.x = x; alvo.y = y; alvo.f = 1;
+    if (antes !== null) alvo.b = Math.max(-14, Math.min(14, (e.clientX - antes) * .8)) * FORCA;
+    antes = e.clientX;
+    const u = x / r.width, w = y / r.height;
+    const perto = cx => Math.max(0, 1 - Math.hypot(x - cx, y - r.height) / 170);
+    alvo.r = (u - .5) * -.022 * w;
+    alvo.i = w;
+    alvo.g = (u - .5) * 2;
+    alvo.e = perto(0); alvo.d = perto(r.width);
+    for (const k of ["f", "r", "i", "g", "e", "d"]) alvo[k] *= FORCA;
+  }
+  function solta() { antes = null; for (const k of ["f", "b", "r", "i", "g", "e", "d"]) alvo[k] = 0; }
+  addEventListener("pointermove", toque);
+  addEventListener("pointerdown", toque);
+  addEventListener("pointerup", e => { if (e.pointerType === "touch") solta(); });
+  addEventListener("pointercancel", solta);
+  document.documentElement.addEventListener("pointerleave", solta);
+
+  // profundidade de cada ponto (negativo = empurrado para trás)
+  function fundo(x, y) {
+    const d = Math.min(1, Math.hypot(x - W / 2, y - 24) / 200), livre = d * d * (3 - 2 * d); // preso na fita
+    const dedo = Math.exp(-((x - m.x) ** 2 + (y - m.y) ** 2) / 24000);
+    const faixa = Math.exp(-((x - m.x) ** 2) / 22000) * Math.min(1, y / 400);
+    const quina = cx => Math.exp(-((x - cx) ** 2 + (y - H) ** 2) / 4500);
+    const giro = livre * (-m.i * Math.min(26, (y - 24) * .07) + m.g * (x - W / 2) / W * 16 * (y / H));
+    return livre * -m.f * (37 * dedo + 19 * faixa) + giro + quina(W) * (10 + 20 * m.d) + quina(0) * 20 * m.e;
+  }
+  (function anima() {
+    for (const k in m) {
+      v[k] = (v[k] + (alvo[k] - m[k]) * .012) * .84;
+      m[k] += v[k];
+    }
+    alvo.b *= .92;
+    const c = Math.cos(m.r - .0105), sn = Math.sin(m.r - .0105);
+    let n = 0;
+    for (let j = 0; j <= CY; j++) for (let i = 0; i <= CX; i++) {
+      const x = i / CX * W, y = j / CY * H, z = fundo(x, y), k = 700 / (700 - z);
+      const zx = (fundo(x + 3, y) - fundo(x - 3, y)) / 6, zy = (fundo(x, y + 3) - fundo(x, y - 3)) / 6;
+      const dx = (x - W / 2) * k + m.b * .8 * Math.min(1, y / 350) ** 2, dy = (y - 24) * k;
+      const X = W / 2 + dx * c - dy * sn + 60, Y = 24 + dx * sn + dy * c + 60;
+      dados[n++] = X / (W + 120) * 2 - 1; dados[n++] = 1 - Y / (H + 120) * 2;
+      dados[n++] = i / CX; dados[n++] = j / CY;
+      dados[n++] = Math.max(.82, Math.min(1.08, 1 + zx * .3 - zy * .25));
+    }
+    gl.bufferData(gl.ARRAY_BUFFER, dados, gl.DYNAMIC_DRAW);
+    gl.drawElements(gl.TRIANGLES, idx.length, gl.UNSIGNED_SHORT, 0);
+    requestAnimationFrame(anima);
+  })();
+})();
+</script>
+</body>
+</html>
