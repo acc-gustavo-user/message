@@ -81,8 +81,9 @@ canvas{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:n
   clip-path:polygon(4% 3%,16% 7%,30% 1%,43% 5%,58% 0,72% 6%,86% 2%,97% 5%,99% 30%,96% 68%,98% 96%,84% 93%,70% 100%,55% 95%,41% 99%,27% 94%,13% 98%,2% 95%,4% 64%,1% 32%);
 }
 .desgaste{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-/* gotas do lado de fora: mais suaves, atrás dos reflexos do vidro */
-canvas#vidro,canvas#escorrendo{filter:blur(.7px) saturate(.85);opacity:.78}
+/* gotas por cima da luz (para não pegarem cor); o post-it e o adesivo são recortados delas via script */
+canvas#escorrendo{z-index:7}
+canvas.fagulhas{z-index:6}
 .reflexo{
   position:fixed;inset:0;z-index:-1;pointer-events:none;
   background:
@@ -97,7 +98,6 @@ canvas.folha{position:absolute;inset:auto;left:-60px;top:-60px;z-index:1;pointer
 </head>
 <body>
 <div id="imagem"></div>
-<canvas id="vidro"></canvas>
 <canvas id="escorrendo"></canvas>
 <div class="reflexo"></div>
 
@@ -177,104 +177,177 @@ document.addEventListener("visibilitychange", () => {
 <script>
 const calmo = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const sorte = (a, b) => a + Math.random() * (b - a);
+const luzDoFogo = {x: .5, y: .54};   // posição atual da luz (gotas e fagulhas leem daqui)
+let contornoFolha = null;             // borda atual da folha curvada (as gotas passam por baixo dela)
 
 /* ---------- Chuva no vidro ---------- */
 (() => {
-  const telas = [vidro, escorrendo], [fixo, movel] = telas.map(c => c.getContext("2d"));
-  const nitida = document.createElement("canvas"), n = nitida.getContext("2d");
-  let L, A, E, correndo = [], foto = null;
+  const tela = escorrendo, g = tela.getContext("2d");
+  let L, A, E, correndo = [], paradas = [];
+  let relogio = 0, chuva = 0;      // segundos com a página visível; gotas a cair
 
-  const MAIS_GOTAS = 1.2;          // quantidade de gotinhas paradas (1 = como era antes)
-  // raio médio das gotinhas paradas: .7 + 6 * média de (sorte^5) = 1.7
-  const RAIO_MEDIO = .7 + 6 / 6;
-  // nenhuma gota escorre abaixo deste raio (sem peso, ela não desce)
-  const RAIO_MIN = Math.max(RAIO_MEDIO, 5);
-  let recentes = [];               // onde nasceram as últimas gotas que escorreram
+  /* ===== AJUSTES DA CHUVA ===== */
+  const GOTAS_POR_SEGUNDO = .45;   // para cada 100 mil px² de tela
+  const ESPERA = 20;               // segundos parada até começar a escorrer
+  const VARIACAO = 8;              // variação (para mais ou para menos) dessa espera
+  const RAIO_MAX = 14;             // tamanho máximo depois de juntar várias
+  const DESLIZE = [1.5, 4.5];      // pixels por segundo antes de escorrer de vez
 
-  const distancia = () => Math.min(90, L / 5);   // espaço mínimo ao nascer
-  const folga = (a, b) => (a + b) * 1.6;         // espaço mínimo enquanto descem
+  const RAIO_MIN = 5;              // abaixo disso a gota não deixa bolinhas
+  const raioParada = () => 3.5 + Math.pow(Math.random(), 3) * 5;   // médias, algumas grandes
 
-  function nascer() {
-    for (let tentativa = 0; tentativa < 8; tentativa++) {
-      const x = sorte(0, L);
-      if (correndo.some(d => Math.abs(d.x - x) < distancia())) continue;
-      if (recentes.some(rx => Math.abs(rx - x) < distancia())) continue;
-      recentes = [x, ...recentes].slice(0, 2);
-      correndo.push({x, y: sorte(-20, A * .7), r: sorte(RAIO_MIN + 1, 10), v: 0, dir: 0, alvo: 0, curva: 0, treme: 0, f: forma(), rastro: 0});
-      return;
+  const forma = () => Array.from({length: 9}, () => sorte(.9, 1.1));
+
+  /* Óptica da gota: a luz fica ACIMA do vidro. Com ela bem em cima, tudo é centrado;
+     conforme se afasta, o reflexo vai para o lado da luz e o clarão e a sombra para o oposto. */
+  const ALTURA_DA_LUZ = 240;       // maior = os reflexos se deslocam mais devagar
+  const NITIDEZ = .8;              // 0 = gota invisível, 1 = bem marcada
+
+  const mancha = paradas => {      // disco de bordas suaves, desenhado uma vez só
+    const c = document.createElement("canvas"); c.width = c.height = 128;
+    const x = c.getContext("2d"), grad = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+    for (const [p, cor] of paradas) grad.addColorStop(p, cor);
+    x.fillStyle = grad; x.fillRect(0, 0, 128, 128); return c;
+  };
+  const corpo = mancha([[0, "rgba(0,0,0,0)"], [.6, "rgba(0,0,0,.02)"], [.84, "rgba(0,0,0,.18)"], [1, "rgba(0,0,0,.3)"]]);
+  const clarao = mancha([[0, "rgba(255,232,200,.5)"], [.5, "rgba(255,232,200,.22)"], [1, "rgba(255,232,200,0)"]]);
+  const reflexo = mancha([[0, "rgba(255,250,240,.85)"], [.35, "rgba(255,248,235,.4)"], [1, "rgba(255,248,235,0)"]]);
+  const sombra = mancha([[0, "rgba(0,0,0,.3)"], [.6, "rgba(0,0,0,.18)"], [1, "rgba(0,0,0,0)"]]);
+
+  function gota(x, y, r, f, alonga, peso = .08) {   // peso: quanto a base é mais gordinha
+    const meioY = y - (alonga - 1) * r / 2, esticaY = (1 + alonga) / 2;
+    const dx = luzDoFogo.x * L - x, dy = luzDoFogo.y * A - meioY;
+    const dist = Math.hypot(dx, dy, ALTURA_DA_LUZ);
+    const ux = dx / dist, uy = dy / dist;       // inclinação da luz: 0 = bem em cima
+
+    const pts = f.map((k, i) => {
+      const a = i / f.length * Math.PI * 2;
+      const h = Math.sin(a) > 0 ? 1 : alonga;    // cauda fina em cima
+      return [x + Math.cos(a) * r * k * (1 + peso * Math.sin(a)), y + Math.sin(a) * r * k * h];
+    });
+    const contorno = new Path2D();
+    pts.forEach((q, i) => {
+      const s = pts[(i + 1) % pts.length], mx = (q[0] + s[0]) / 2, my = (q[1] + s[1]) / 2;
+      i ? contorno.quadraticCurveTo(q[0], q[1], mx, my) : contorno.moveTo(mx, my);
+    });
+    const q = pts[0], s = pts[1];
+    contorno.quadraticCurveTo(q[0], q[1], (q[0] + s[0]) / 2, (q[1] + s[1]) / 2);
+
+    // desenha uma mancha deslocada (em raios) a partir do centro da gota
+    const por = (img, ox, oy, raio) => g.drawImage(img,
+      x + ox * r - raio * r, meioY + (oy * r - raio * r) * esticaY, raio * r * 2, raio * r * 2 * esticaY);
+
+    g.save();
+    const fora = new Path2D(); fora.rect(0, 0, L, A); fora.addPath(contorno);
+    g.clip(fora, "evenodd");
+    g.globalAlpha = NITIDEZ;
+    por(sombra, -ux * .5, -uy * .5, 1.45);
+    g.restore();
+
+    g.save();
+    g.clip(contorno);
+    g.globalAlpha = NITIDEZ;
+    por(corpo, 0, 0, 1.15);
+    por(clarao, -ux * .45, -uy * .45, .9);       // luz que atravessa a água
+    por(reflexo, ux * .55, uy * .55, .34);       // reflexo da chama na superfície
+    g.restore();
+  }
+
+
+  // duas gotas se tocam / viram uma só (o volume das duas se soma)
+  const toca = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < (a.r + b.r) * .95;
+  function juntar(a, b) {
+    const va = a.r ** 3, vb = b.r ** 3;
+    a.x = (a.x * va + b.x * vb) / (va + vb);
+    a.r = Math.min(RAIO_MAX, Math.cbrt(va + vb));
+    b.morta = true;
+  }
+
+  // coloca uma gota parada; se encostar em outra, as duas viram uma
+  function parar(x, y, r, alonga) {
+    const nova = {x, y, r, alonga, f: forma(), desliza: sorte(...DESLIZE), fim: relogio + ESPERA + sorte(-VARIACAO, VARIACAO)};
+    for (let o; (o = paradas.find(p => !p.morta && toca(p, nova)));) {
+      const va = nova.r ** 3, vo = o.r ** 3;
+      nova.y = (nova.y * va + o.y * vo) / (va + vo);
+      juntar(nova, o);
+      nova.fim = Math.min(nova.fim, o.fim);
+      if (nova.r > 10) nova.fim = Math.min(nova.fim, relogio + sorte(1, 4));   // pesada: não aguenta
+    }
+    paradas = paradas.filter(p => !p.morta);
+    paradas.push(nova);
+  }
+  const respingo = () => parar(sorte(0, L), sorte(0, A), raioParada(), sorte(1, 1.2));
+
+  // a gota parada começa a escorrer
+  function soltar(p) {
+    correndo.push({x: p.x, y: p.y, r: p.r, f: p.f, v: sorte(.35, .9), dir: 0, alvo: 0, curva: 0, treme: 0, rastro: 0, proximo: sorte(30, 90)});
+  }
+
+  // a gota que desce engole tudo o que encostar (paradas ou escorrendo)
+  function absorver(d) {
+    for (const lista of [paradas, correndo]) for (const o of lista) {
+      if (o === d || o.morta || !toca(d, o)) continue;
+      d.y = Math.max(d.y, o.y);                // segue da posição da que está mais baixa
+      juntar(d, o);
+      d.v = Math.min(4.5, Math.max(d.v, o.v || 0) + .5);   // ganha peso e embala
     }
   }
 
   function montar() {
-    L = innerWidth; A = innerHeight; E = Math.min(devicePixelRatio || 1, 1.5);
-    for (const c of [...telas, nitida]) { c.width = L * E; c.height = A * E; }
-    for (const g of [fixo, movel, n]) g.setTransform(E, 0, 0, E, 0, 0);
-    const grad = n.createLinearGradient(0, 0, 0, A);
-    grad.addColorStop(0, "#8fb4d0"); grad.addColorStop(1, "#e4f1f9");
-    n.fillStyle = grad; n.fillRect(0, 0, L, A);
-    if (foto) {
-      const k = Math.max(L / foto.width, A / foto.height);
-      n.drawImage(foto, (L - foto.width * k) / 2, (A - foto.height * k) / 2, foto.width * k, foto.height * k);
-    }
-    correndo = [];
-    for (let i = L * A / 2200 * MAIS_GOTAS; i > 0; i--) respingo();
+    L = innerWidth; A = innerHeight; E = Math.min(devicePixelRatio || 1, 2);
+    tela.width = L * E; tela.height = A * E;
+    g.setTransform(E, 0, 0, E, 0, 0);
+    // com "reduzir movimento" não há animação: mostra algumas gotas paradas
+    if (calmo) { paradas = []; for (let i = L * A / 9000; i > 0; i--) respingo(); }
   }
 
-  const forma = () => Array.from({length: 9}, () => sorte(.86, 1.14));
-
-  function gota(g, x, y, r, f, alonga) {
-    const pts = f.map((k, i) => {
-      const a = i / f.length * Math.PI * 2;
-      const h = Math.sin(a) > 0 ? 1 : alonga;    // cauda fina em cima
-      return [x + Math.cos(a) * r * k, y + Math.sin(a) * r * k * h];
-    });
+  // apaga das gotas a área do post-it e do adesivo, para elas ficarem por baixo
+  function recortar() {
     g.save();
+    g.globalCompositeOperation = "destination-out";
+    g.fillStyle = "#000";
+    const folha = document.querySelector("canvas.folha");
     g.beginPath();
-    pts.forEach((q, i) => {
-      const s = pts[(i + 1) % pts.length], mx = (q[0] + s[0]) / 2, my = (q[1] + s[1]) / 2;
-      i ? g.quadraticCurveTo(q[0], q[1], mx, my) : g.moveTo(mx, my);
-    });
-    const q = pts[0], s = pts[1];
-    g.quadraticCurveTo(q[0], q[1], (q[0] + s[0]) / 2, (q[1] + s[1]) / 2);
-    g.clip();
-    // a gota funciona como lente: mostra a paisagem invertida
-    g.translate(x, y); g.rotate(Math.PI);
-    const z = r * 5;
-    g.drawImage(nitida, (x - z) * E, (y - z) * E, z * 2 * E, z * 2 * E, -r * 1.3, -r * 1.6, r * 2.6, r * 3.2);
-    g.rotate(Math.PI); g.translate(-x, -y);
-    const sombra = g.createRadialGradient(x, y + r * .35, r * .2, x, y, r * 1.25);
-    sombra.addColorStop(0, "rgba(255,255,255,.14)");
-    sombra.addColorStop(.6, "rgba(20,35,55,.08)");
-    sombra.addColorStop(1, "rgba(10,20,35,.55)");
-    g.fillStyle = sombra; g.fillRect(x - r * 2, y - r * 3, r * 4, r * 5);
-    g.fillStyle = "rgba(255,255,255,.8)";
-    g.beginPath(); g.ellipse(x - r * .3, y - r * .4, r * .2, r * .13, -.6, 0, 7); g.fill();
+    if (folha && contornoFolha) {
+      const r = folha.getBoundingClientRect();
+      for (const [x, y] of contornoFolha) g.lineTo(r.left + x, r.top + y);
+    } else {
+      const r = document.querySelector(".papel").getBoundingClientRect();
+      g.rect(r.left, r.top, r.width, r.height);
+    }
+    g.fill();
+    const fita = document.querySelector(".fita"), f = fita.getBoundingClientRect();
+    const w = fita.offsetWidth, h = fita.offsetHeight;
+    g.translate(f.left + f.width / 2, f.top + f.height / 2);
+    g.rotate(-2.5 * Math.PI / 180);
+    g.fillRect(-w / 2, -h / 2, w, h);
     g.restore();
   }
 
-  // gotículas paradas: muitas minúsculas, poucas maiores
-  function respingo() {
-    const r = .7 + Math.pow(Math.random(), 5) * 6;
-    gota(fixo, sorte(0, L), sorte(0, A), r, forma(), sorte(1, 1.25));
-  }
-
-  function limpar(x, y, r) {      // a água que desce limpa o vidro
-    fixo.save();
-    fixo.beginPath(); fixo.ellipse(x, y, r * .8, r, 0, 0, 7); fixo.clip();
-    fixo.clearRect(x - r, y - r, r * 2, r * 2);
-    fixo.globalAlpha = .22;
-    fixo.drawImage(nitida, 0, 0, L, A);
-    fixo.restore();
-  }
-
-  let ultimo = performance.now(), seca = 0;
+  let ultimo = performance.now();
   function quadro(agora) {
-    const t = Math.min(3, (agora - ultimo) / 16.7); ultimo = agora;
-    movel.clearRect(0, 0, L, A);
-    if (correndo.length < Math.max(3, L / 300) && Math.random() < .006 * t)
-      nascer();
-    if (Math.random() < .04 * MAIS_GOTAS * t) respingo();
+    const t = Math.max(0, Math.min(3, (agora - ultimo) / 16.7)); ultimo = agora;
+    g.clearRect(0, 0, L, A);
+    if (!calmo) {
+      relogio += t / 60;
+      chuva += t / 60 * GOTAS_POR_SEGUNDO * L * A / 1e5 * sorte(0, 2);
+      for (; chuva >= 1; chuva--) respingo();
+      paradas = paradas.filter(p => p.fim > relogio || (soltar(p), false));
+      for (const p of paradas) p.y += p.desliza * t / 60;
+      for (let i = 0; i < paradas.length; i++) {   // as que se alcançam viram uma
+        const a = paradas[i];
+        if (a.morta) continue;
+        for (let j = i + 1; j < paradas.length; j++) {
+          const b = paradas[j];
+          if (b.morta || !toca(a, b)) continue;
+          a.y = Math.max(a.y, b.y); a.fim = Math.min(a.fim, b.fim);
+          juntar(a, b);
+        }
+      }
+      paradas = paradas.filter(p => !p.morta && p.y < A + 30);
+    }
     for (const d of correndo) {
+      if (d.morta) continue;
       // desce aos trancos: acelera, prende e solta
       if (Math.random() < .025 * t) d.v = Math.random() < .4 ? 0 : sorte(.35, d.r * .4);
       d.v *= .995;
@@ -288,30 +361,26 @@ const sorte = (a, b) => a + Math.random() * (b - a);
       if (passo > .1 && Math.random() < .035 * t) d.treme = 16;
       let lado = passo * d.dir;
       if (d.treme > 0) { d.treme -= t; lado += Math.sin(d.treme * 1.9) * .9; }
-      // se o desvio a levaria para cima de outra gota, ela vira para o outro lado
-      const encosta = correndo.some(o => o !== d &&
-        Math.abs(d.x + lado - o.x) < folga(d.r, o.r) &&
-        Math.abs(d.x + lado - o.x) < Math.abs(d.x - o.x));
-      if (encosta) { lado = 0; d.dir = 0; d.alvo = -d.alvo; }
-      for (let k = 0; k < passo; k += 2) limpar(d.x + lado * k / passo, d.y + k, d.r * .75);
       d.y += passo;
       d.x += lado;
       d.rastro += passo;
-      if (d.rastro > sorte(14, 60)) {            // deixa gotinhas para trás
-        d.rastro = 0;
-        gota(fixo, d.x + sorte(-2, 2), d.y - d.r * 1.8, sorte(1, d.r * .32), forma(), 1.2);
-        d.r = Math.max(RAIO_MIN, d.r * .985);
+      absorver(d);
+      if (d.rastro > d.proximo) {                // deixa bolinhas para trás
+        d.rastro = 0; d.proximo = sorte(30, 90);
+        const rb = sorte(2.6, 3.6);
+        if (d.r > RAIO_MIN + 1) {
+          d.r = Math.cbrt(d.r ** 3 - rb ** 3);
+          parar(d.x + sorte(-2, 2), d.y - d.r - rb - sorte(6, 12), rb, 1.15);
+        }
       }
-      gota(movel, d.x, d.y, d.r, d.f, 1.3 + Math.min(.8, d.v * .2));
     }
-    correndo = correndo.filter(d => d.y < A + 30);
-    seca += t;
-    if (seca > 240) {                            // evaporação lenta
-      seca = 0;
-      fixo.save(); fixo.globalCompositeOperation = "destination-out";
-      fixo.fillStyle = "rgba(0,0,0,.08)"; fixo.fillRect(0, 0, L, A); fixo.restore();
-    }
-    if (!calmo) requestAnimationFrame(quadro);
+    correndo = correndo.filter(d => !d.morta && d.y < A + 30);
+    paradas = paradas.filter(p => !p.morta);
+    for (const p of paradas) gota(p.x, p.y, p.r, p.f, p.alonga);
+    for (const d of correndo) gota(d.x, d.y, d.r, d.f, 1.3 + Math.min(.8, d.v * .2), .14);
+    g.globalAlpha = 1;
+    recortar();
+    requestAnimationFrame(quadro);
   }
 
   let espera;
@@ -319,11 +388,6 @@ const sorte = (a, b) => a + Math.random() * (b - a);
     clearTimeout(espera);
     espera = setTimeout(() => { if (innerWidth !== L || Math.abs(innerHeight - A) > 120) montar(); }, 250);
   });
-  if (IMAGEM_DE_FUNDO) {
-    const img = new Image();
-    img.onload = () => { foto = img; montar(); };
-    img.src = IMAGEM_DE_FUNDO;
-  }
   montar();
   requestAnimationFrame(quadro);
 })();
@@ -422,8 +486,93 @@ const sorte = (a, b) => a + Math.random() * (b - a);
     const passo = 1 - Math.exp(-dt * 3.5);
     luz.x += (destino.x - luz.x) * passo;
     luz.y += (destino.y - luz.y) * passo;
+    Object.assign(luzDoFogo, luz);
     desenhar(ms / 1000, rajada);
     requestAnimationFrame(chama);
+  });
+})();
+</script>
+<script>
+/* ---------- Fagulhas passando nos cantos escuros, ao redor da luz ---------- */
+(() => {
+  if (calmo) return;                   // respeita "reduzir movimento"
+  const QUANTAS = 10;                   // fagulhas pequenas
+  const GRANDES = 1;                    // fagulhas um pouco maiores
+
+  const tela = document.createElement("canvas"), g = tela.getContext("2d");
+  tela.className = "fagulhas"; document.body.appendChild(tela);
+  let L, A, E;
+  function medir() {
+    L = innerWidth; A = innerHeight; E = Math.min(devicePixelRatio || 1, 2);
+    tela.width = L * E; tela.height = A * E;
+    g.setTransform(E, 0, 0, E, 0, 0);
+  }
+  medir(); addEventListener("resize", medir);
+
+  // halo alaranjado desenhado uma vez só e reaproveitado
+  const halo = document.createElement("canvas"), h = halo.getContext("2d");
+  halo.width = halo.height = 64;
+  const grad = h.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, "rgba(255,160,50,.85)");
+  grad.addColorStop(.35, "rgba(255,105,15,.3)");
+  grad.addColorStop(1, "rgba(255,80,0,0)");
+  h.fillStyle = grad; h.fillRect(0, 0, 64, 64);
+
+  // distância até a luz, no mesmo formato dela: menos de 1 = claro, mais de 1 = escuro
+  function escuro(x, y) {
+    const dy = y - luzDoFogo.y * A;
+    return Math.hypot(x - luzDoFogo.x * L, dy * (dy < 0 ? .8 : 1.18)) / (Math.hypot(L, A) * .38);
+  }
+
+  // nasce num ponto escuro, longe da luz
+  function criar(p, grande) {
+    let melhor = -1;
+    for (let k = 0; k < 12 && melhor < 1.05; k++) {
+      const x = sorte(0, L), y = sorte(0, A + 60), d = escuro(x, y);
+      if (d > melhor) { melhor = d; p.x = x; p.y = y; }
+    }
+    p.r = grande ? sorte(2.8, 3.4) : sorte(.7, 1.6);
+    p.vx = sorte(-18, 18); p.vy = -sorte(30, 90);
+    p.idade = 0; p.vida = sorte(1.5, 3.8);
+    p.fase = sorte(0, 7); p.tom = sorte(22, 38);
+  }
+  const fagulhas = Array.from({length: QUANTAS + GRANDES}, (_, i) => {
+    const p = {grande: i < GRANDES};
+    criar(p, p.grande);
+    p.idade = -sorte(0, 3);            // começam aos poucos
+    return p;
+  });
+
+  let antes = performance.now();
+  requestAnimationFrame(function voar(ms) {
+    const dt = Math.max(0, Math.min(.05, (ms - antes) / 1000)); antes = ms;
+
+    g.clearRect(0, 0, L, A);
+    g.globalCompositeOperation = "lighter";
+    g.lineCap = "round";
+    for (const p of fagulhas) {
+      p.idade += dt;
+      if (p.idade < 0) continue;
+      if (p.idade > p.vida) { criar(p, p.grande); p.idade = -sorte(0, 1.5); continue; }
+      p.vx += (Math.sin(p.fase + p.idade * 4) * 45 + sorte(-60, 60)) * dt;   // turbulência do ar quente
+      p.vx *= .985;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      const t = p.idade / p.vida;
+      const brilho = Math.min(1, p.idade * 6) * (1 - t * t * t) * (.75 + .25 * Math.sin(p.fase + p.idade * 17));
+      // some ao entrar na parte clara (ou quando a luz passa por cima)
+      const sombra = Math.max(0, Math.min(1, (escuro(p.x, p.y) - .75) / .25));
+      g.globalAlpha = Math.max(0, brilho) * sombra;
+      const s = p.r * 9;
+      g.drawImage(halo, p.x - s / 2, p.y - s / 2, s, s);
+      // rastro curto na direção do voo; esfria de amarelo para vermelho
+      g.strokeStyle = `hsl(${p.tom - t * 18},100%,${76 - t * 22}%)`;
+      g.lineWidth = p.r * (1.5 - t * .6);
+      g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(p.x - p.vx * .05, p.y - p.vy * .05); g.stroke();
+    }
+    g.globalAlpha = 1;
+    requestAnimationFrame(voar);
   });
 })();
 </script>
@@ -539,7 +688,7 @@ const sorte = (a, b) => a + Math.random() * (b - a);
   const zero = () => ({x: 0, y: 0, f: 0, b: 0, r: 0, i: 0, g: 0, e: 0, d: 0});
   const m = zero(), alvo = zero(), v = zero();
   let antes = null;
-  const FORCA = .64;                        // quanto o papel deforma (1 = como era no começo)
+  const FORCA = .32;                        // quanto o papel deforma (1 = como era no começo)
   function toque(e) {
     if (calmo) return;
     const r = papel.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
@@ -563,6 +712,39 @@ const sorte = (a, b) => a + Math.random() * (b - a);
   addEventListener("pointercancel", solta);
   document.documentElement.addEventListener("pointerleave", solta);
 
+  /* ---------- Brisa: vem do lado onde está o mouse e mexe só o post-it ---------- */
+  const BRISA = 1;                  // força geral (0 desliga)
+  const BRISA_EM_CIMA = 1.15;       // com o mouse sobre o post-it (1.15 = 15% mais forte; .85 = mais fraca)
+  const rato = {x: null, y: null};
+  const vento = {x: -.6, y: 0, forca: 0, mult: 1, s: 0};
+  addEventListener("pointermove", e => { rato.x = e.clientX; rato.y = e.clientY; });
+  addEventListener("pointerdown", e => { rato.x = e.clientX; rato.y = e.clientY; });
+
+  function soprar() {
+    if (calmo) return;
+    const s = vento.s = performance.now() / 1000;
+    let px = -.6, py = 0, sobre = false;       // sem mouse: brisa vinda da esquerda
+    if (rato.x !== null) {
+      const r = papel.getBoundingClientRect();
+      const dx = rato.x - (r.left + r.width / 2), dy = rato.y - (r.top + r.height / 2);
+      const d = Math.hypot(dx, dy, 80);
+      px = dx / d; py = dy / d;
+      sobre = Math.abs(dx) < r.width / 2 && Math.abs(dy) < r.height / 2;
+    }
+    vento.x += (px - vento.x) * .012; vento.y += (py - vento.y) * .012;   // muda de lado sem tranco
+    vento.mult += ((sobre ? BRISA_EM_CIMA : 1) - vento.mult) * .02;
+    // rajadas lentas e irregulares
+    const rajada = .6 + .28 * Math.sin(s * .8) + .18 * Math.sin(s * 1.9 + 1.3);
+    vento.forca = BRISA * vento.mult * rajada;
+  }
+  // 0 na fita, 1 na ponta de baixo: o topo está preso e quase não se mexe
+  const solto = y => Math.pow(Math.max(0, Math.min(1, (y - 24) / (H - 24 || 1))), 1.7);
+  function brisa(x, y) {
+    const lado = (x - W / 2) / (W / 2 || 1);
+    const onda = Math.sin(vento.s * 2.1 - y * .016 + lado * vento.x * 1.6);
+    return solto(y) * vento.forca * (13 + 11 * vento.x * lado + 4 * onda);   // levanta mais do lado do vento
+  }
+
   // profundidade de cada ponto (negativo = empurrado para trás)
   function fundo(x, y) {
     const d = Math.min(1, Math.hypot(x - W / 2, y - 24) / 200), livre = d * d * (3 - 2 * d); // preso na fita
@@ -570,7 +752,7 @@ const sorte = (a, b) => a + Math.random() * (b - a);
     const faixa = Math.exp(-((x - m.x) ** 2) / 22000) * Math.min(1, y / 400);
     const quina = cx => Math.exp(-((x - cx) ** 2 + (y - H) ** 2) / 4500);
     const giro = livre * (-m.i * Math.min(26, (y - 24) * .07) + m.g * (x - W / 2) / W * 16 * (y / H));
-    return livre * -m.f * (37 * dedo + 19 * faixa) + giro + quina(W) * (10 + 20 * m.d) + quina(0) * 20 * m.e;
+    return livre * -m.f * (37 * dedo + 19 * faixa) + giro + quina(W) * (10 + 20 * m.d) + quina(0) * 20 * m.e + brisa(x, y);
   }
   (function anima() {
     for (const k in m) {
@@ -578,17 +760,26 @@ const sorte = (a, b) => a + Math.random() * (b - a);
       m[k] += v[k];
     }
     alvo.b *= .92;
+    soprar();
     const c = Math.cos(m.r - .0105), sn = Math.sin(m.r - .0105);
     let n = 0;
+    const bordas = [[], [], [], []];         // cima, direita, baixo, esquerda
     for (let j = 0; j <= CY; j++) for (let i = 0; i <= CX; i++) {
       const x = i / CX * W, y = j / CY * H, z = fundo(x, y), k = 700 / (700 - z);
       const zx = (fundo(x + 3, y) - fundo(x - 3, y)) / 6, zy = (fundo(x, y + 3) - fundo(x, y - 3)) / 6;
-      const dx = (x - W / 2) * k + m.b * .8 * Math.min(1, y / 350) ** 2, dy = (y - 24) * k;
+      const empurra = solto(y) * vento.forca;   // o vento leva a folha para o lado oposto
+      const dx = (x - W / 2) * k + m.b * .8 * Math.min(1, y / 350) ** 2 - vento.x * 8 * empurra;
+      const dy = (y - 24) * k - Math.max(0, vento.y) * 5 * empurra;
       const X = W / 2 + dx * c - dy * sn + 60, Y = 24 + dx * sn + dy * c + 60;
+      if (j === 0) bordas[0].push([X, Y]);
+      if (i === CX) bordas[1].push([X, Y]);
+      if (j === CY) bordas[2].unshift([X, Y]);
+      if (i === 0) bordas[3].unshift([X, Y]);
       dados[n++] = X / (W + 120) * 2 - 1; dados[n++] = 1 - Y / (H + 120) * 2;
       dados[n++] = i / CX; dados[n++] = j / CY;
       dados[n++] = Math.max(.82, Math.min(1.08, 1 + zx * .3 - zy * .25));
     }
+    contornoFolha = bordas.flat();
     gl.bufferData(gl.ARRAY_BUFFER, dados, gl.DYNAMIC_DRAW);
     gl.drawElements(gl.TRIANGLES, idx.length, gl.UNSIGNED_SHORT, 0);
     requestAnimationFrame(anima);
